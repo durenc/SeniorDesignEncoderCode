@@ -1,21 +1,31 @@
 #include <Arduino.h>
+#include <Wire.h>
+#include "SCMD.h"
+#include "SCMD_config.h"
 
 // -----------------------------
-// Encoder + RPM calculation
+// Motor driver setup
 // -----------------------------
-const uint8_t EncoderPinA = 2;   // interrupt-capable
-const uint8_t EncoderPinB = 3;   // any digital pin
+SCMD myMotorDriver;
 
-// Your encoder resolution
-const float PULSES_PER_REV = 1176.0f;   // pulses per full rotation (as specified)
+const uint8_t MOTOR_NUM = 0;        // Motor port 0
+const uint8_t MOTOR_SPEED = 120;    // 0-255 speed command
 
-// Measurement settings
-const uint32_t SAMPLE_PERIOD_MS = 250;  // update RPM 4x per second
+// SCMD direction values
+const uint8_t FORWARD = 0;
+const uint8_t BACKWARD = 1;
+
+// -----------------------------
+// Encoder setup
+// -----------------------------
+const uint8_t EncoderPinA = 2;
+const uint8_t EncoderPinB = 3;
+
+const long PULSES_PER_REV = 1176;
 
 volatile long pulseCount = 0;
 
 void encoderA_ISR() {
-  // Direction check using B on A rising edge
   if (digitalRead(EncoderPinB) == HIGH) {
     pulseCount++;
   } else {
@@ -23,9 +33,37 @@ void encoderA_ISR() {
   }
 }
 
+long getPulseCount() {
+  noInterrupts();
+  long count = pulseCount;
+  interrupts();
+  return count;
+}
+
+void resetPulseCount() {
+  noInterrupts();
+  pulseCount = 0;
+  interrupts();
+}
+
+void driveOneRotation(uint8_t direction, uint8_t speedCommand) {
+  resetPulseCount();
+
+  myMotorDriver.setDrive(MOTOR_NUM, direction, speedCommand);
+
+  while (abs(getPulseCount()) < PULSES_PER_REV) {
+    Serial.print("Pulses: ");
+    Serial.println(getPulseCount());
+    delay(25);
+  }
+
+  myMotorDriver.setDrive(MOTOR_NUM, direction, 0);
+  delay(500);
+}
+
 void setup() {
   delay(1000);
-  Serial.begin(9600);
+  Serial.begin(115200);
   delay(1000);
 
   pinMode(EncoderPinA, INPUT);
@@ -33,38 +71,36 @@ void setup() {
 
   attachInterrupt(digitalPinToInterrupt(EncoderPinA), encoderA_ISR, RISING);
 
-  Serial.println("RPM measurement started");
-  Serial.print("Pulses/rev = ");
-  Serial.println(PULSES_PER_REV, 0);
+  // -----------------------------
+  // Configure SCMD motor driver
+  // -----------------------------
+  myMotorDriver.settings.commInterface = I2C_MODE;
+  myMotorDriver.settings.I2CAddress = 0x5A;
+  myMotorDriver.settings.chipSelectPin = 10;
+
+  Serial.println("Starting SCMD motor driver...");
+
+  while (myMotorDriver.begin() != 0xA9) {
+    Serial.println("SCMD ID mismatch, trying again...");
+    delay(500);
+  }
+
+  Serial.println("SCMD connected.");
+
+  while (myMotorDriver.ready() == false);
+
+  myMotorDriver.enable();
+
+  Serial.println("Motor driver enabled.");
+  Serial.println("Driving forward 1 rotation...");
+  driveOneRotation(FORWARD, MOTOR_SPEED);
+
+  Serial.println("Driving backward 1 rotation...");
+  driveOneRotation(BACKWARD, MOTOR_SPEED);
+
+  Serial.println("Done.");
 }
 
 void loop() {
-  static uint32_t lastMillis = 0;
-  static long lastPulseCount = 0;
-
-  const uint32_t now = millis();
-  if (now - lastMillis < SAMPLE_PERIOD_MS) return;
-
-  // Atomically snapshot pulseCount
-  noInterrupts();
-  long currentPulseCount = pulseCount;
-  interrupts();
-
-  long deltaPulses = currentPulseCount - lastPulseCount;
-  uint32_t dtMs = now - lastMillis;
-
-  // RPM = (deltaRev / deltaTimeMinutes)
-  // deltaRev = deltaPulses / PULSES_PER_REV
-  // deltaTimeMinutes = dtMs / 60000
-  float rpm = ( (float)deltaPulses / PULSES_PER_REV ) * (60000.0f / (float)dtMs);
-
-  Serial.print("RPM: ");
-  Serial.print(rpm, 2);
-  Serial.print(" | pulses: ");
-  Serial.print(currentPulseCount);
-  Serial.print(" | dPulses: ");
-  Serial.println(deltaPulses);
-
-  lastPulseCount = currentPulseCount;
-  lastMillis = now;
+  // Nothing here: runs once in setup()
 }
